@@ -35,10 +35,17 @@ class Store extends ChangeNotifier {
 
   Future<J> _call(String path, [J? body]) async {
     final u = Uri.parse('$apiUrl$path');
-    final r = await (body == null ? http.get(u, headers: headers) : http.post(u, headers: headers, body: jsonEncode(body)))
-        .timeout(const Duration(seconds: 20));
-    if (r.statusCode == 401 && token != null) logout();
-    final d = J.from(jsonDecode(r.body));
+    final http.Response r;
+    final J d;
+    try {
+      r = await (body == null ? http.get(u, headers: headers) : http.post(u, headers: headers, body: jsonEncode(body)))
+          .timeout(const Duration(seconds: 20));
+      if (r.statusCode == 401 && token != null) logout();
+      d = J.from(jsonDecode(r.body));
+    } catch (e) {
+      debugPrint('$e');
+      throw Exception('Internet ya server se rabta nahi ho saka. Net check kar ke dobara koshish karen.');
+    }
     if (r.statusCode >= 300) throw Exception(d['error'] ?? 'Server error');
     return d;
   }

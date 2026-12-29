@@ -63,7 +63,8 @@ class _Shell extends State<Shell> {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: store,
         builder: (context, _) => Scaffold(
-          body: [const Home(), const Orders(), const Account()][tab],
+          // const na lagayen: warna login/refresh ke baad screen update nahi hoti
+          body: [Home(), Orders(), Account()][tab], // ignore: prefer_const_constructors
           floatingActionButton: tab != 0 ? null : FloatingActionButton.extended(
               backgroundColor: ink, foregroundColor: Colors.white,
               icon: const Icon(Icons.chat), label: const Text('WhatsApp'),

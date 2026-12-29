@@ -17,8 +17,15 @@ Future<J> call(String path, {String method = 'GET', J? body}) async {
   final r = http.Request(method, Uri.parse('$apiUrl$path'))
     ..headers.addAll({'Content-Type': 'application/json', if (token != null) 'Authorization': 'Bearer $token'});
   if (body != null) r.body = jsonEncode(body);
-  final res = await http.Response.fromStream(await r.send().timeout(const Duration(seconds: 20)));
-  final d = J.from(jsonDecode(res.body));
+  final http.Response res;
+  final J d;
+  try {
+    res = await http.Response.fromStream(await r.send().timeout(const Duration(seconds: 20)));
+    d = J.from(jsonDecode(res.body));
+  } catch (e) {
+    debugPrint('$e');
+    throw Exception('Internet ya server se rabta nahi ho saka. Net check kar ke dobara koshish karen.');
+  }
   if (res.statusCode >= 300) throw Exception(d['error'] ?? 'Server error');
   return d;
 }

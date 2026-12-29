@@ -37,6 +37,7 @@ class Store extends ChangeNotifier {
     final u = Uri.parse('$apiUrl$path');
     final r = await (body == null ? http.get(u, headers: headers) : http.post(u, headers: headers, body: jsonEncode(body)))
         .timeout(const Duration(seconds: 20));
+    if (r.statusCode == 401 && token != null) logout();
     final d = J.from(jsonDecode(r.body));
     if (r.statusCode >= 300) throw Exception(d['error'] ?? 'Server error');
     return d;
@@ -84,6 +85,17 @@ class Store extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<J> send(String path, J body) => _call(path, body);
+
+  List<String> get addresses => p.getStringList('addr-${user['id'] ?? 'guest'}') ?? [];
+
+  Future<void> saveProfile(J form) async {
+    final d = await _call('/api/app/me/profile', form);
+    user = J.from(d['user']);
+    _save();
+    notifyListeners();
+  }
+
   Future<void> place(String category, String detailKey, J detail, J pricing, String name, String phone, String address) async {
     final now = DateTime.now().toUtc().toIso8601String();
     user = {...user, 'name': name, 'phone': phone, 'address': address};
@@ -98,6 +110,7 @@ class Store extends ChangeNotifier {
     if (apiUrl.isNotEmpty && token == null) throw Exception('Pehle Account tab se login karen.');
     final saved = apiUrl.isEmpty ? o : J.from((await _call('/api/app/me/orders', o))['order']);
     orders.insert(0, saved);
+    await p.setStringList('addr-${user['id'] ?? 'guest'}', {address, ...addresses}.take(5).toList());
     _save();
     notifyListeners();
   }

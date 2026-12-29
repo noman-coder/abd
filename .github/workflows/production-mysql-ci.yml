@@ -318,6 +318,7 @@ jobs:
           ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME || 'admin@omniserve.com' }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD || 'Admin@12345' }}
           VITE_ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME || 'admin@omniserve.com' }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           RESET_KEY: ${{ secrets.RESET_KEY }}
           RESET_PASS: ${{ secrets.RESET_PASS }}

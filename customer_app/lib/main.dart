@@ -1,14 +1,22 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'data.dart';
+import 'extras.dart';
+import 'push.dart';
 
 const orange = Color(0xFFFF6A13), ink = Color(0xFF2B1A10), peach = Color(0xFFFFF1E7);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await setupPush();
+  void sync() => pushTopic(store.token == null ? null : 'user-${store.user['id']}');
+  store.addListener(sync);
   await store.init();
+  sync();
   runApp(MaterialApp(
     title: 'Khanewal Connect',
+    scaffoldMessengerKey: messenger,
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: orange, primary: orange, surface: Colors.white),
@@ -17,6 +25,11 @@ void main() async {
           border: OutlineInputBorder(borderSide: BorderSide.none, borderRadius: BorderRadius.all(Radius.circular(16)))),
       filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54))),
     ),
+    builder: (context, child) => ColoredBox(
+          color: peach,
+          child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 640),
+              child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: child!))),
+        ),
     home: const Shell(),
   ));
 }
@@ -33,6 +46,19 @@ class Shell extends StatefulWidget {
 
 class _Shell extends State<Shell> {
   int tab = 0;
+  late final Timer timer = Timer.periodic(const Duration(seconds: 30), (_) => store.refresh());
+  @override
+  void initState() {
+    super.initState();
+    timer.isActive;
+  }
+
+  @override
+  void dispose() {
+    timer.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: store,
@@ -93,8 +119,8 @@ class Home extends StatelessWidget {
 
 class Booking extends StatefulWidget {
   final String kind;
-  final J item;
-  const Booking({super.key, required this.kind, this.item = const {}});
+  final J item, prefill;
+  const Booking({super.key, required this.kind, this.item = const {}, this.prefill = const {}});
   @override
   State<Booking> createState() => _Booking();
 }
@@ -103,7 +129,7 @@ class _Booking extends State<Booking> {
   final form = GlobalKey<FormState>();
   late final Map<String, TextEditingController> t = {
     for (final k in ['name', 'phone', 'address', 'what', 'extra', 'num'])
-      k: TextEditingController(text: '${store.user[k] ?? ''}')
+      k: TextEditingController(text: '${widget.prefill[k] ?? store.user[k] ?? ''}')
   };
   bool flag = false, busy = false;
   String v(String k) => t[k]!.text.trim();
@@ -182,6 +208,14 @@ class _Booking extends State<Booking> {
         field('name', 'Aap ka naam'),
         field('phone', 'Phone number'),
         field('address', k == 'transport' ? 'Kahan pohanchana hai?' : 'Ghar ka address'),
+        Wrap(spacing: 8, children: [
+          for (final a in store.addresses) ActionChip(label: Text(a, overflow: TextOverflow.ellipsis), onPressed: () => setState(() => t['address']!.text = a)),
+          ActionChip(avatar: const Icon(Icons.my_location), label: const Text('Meri location lagayen'),
+              onPressed: () async {
+                final link = await locationLink(context);
+                if (link != null && mounted) setState(() => t['address']!.text = '${v('address')} $link'.trim());
+              }),
+        ]),
         if (k != 'service' || n(widget.item['urgentDispatchFee']) > 0)
           SwitchListTile(value: flag, onChanged: (x) => setState(() => flag = x),
               title: Text(k == 'transport' ? 'Helper chahiye' : 'Urgent')),
@@ -205,14 +239,14 @@ class Orders extends StatelessWidget {
           Text('Aap ke orders', style: big(26)),
           if (store.orders.isEmpty) const Padding(padding: EdgeInsets.only(top: 40), child: Text('Abhi koi order nahi. Home se pehla order karen.')),
           for (final o in store.orders)
-            Card(color: peach, elevation: 0, child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Card(color: peach, elevation: 0, clipBehavior: Clip.antiAlias, child: InkWell(onTap: () => showDetails(context, o), child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(o['serviceDetails']?['serviceName'] ?? o['transportDetails']?['vehicleName'] ?? o['deliveryDetails']?['itemName'] ?? 'Order', style: big(17)),
               Text('${o['id']}  Rs ${o['pricing']?['total']}'),
               const SizedBox(height: 10),
               LinearProgressIndicator(value: (steps.indexOf(o['status']) + 1) / steps.length, minHeight: 8, borderRadius: BorderRadius.circular(8)),
               const SizedBox(height: 6),
               Text('${o['status']}'.replaceAll('_', ' ')),
-            ]))),
+            ])))),
         ]),
       ));
 }
@@ -233,7 +267,8 @@ class _Account extends State<Account> {
         if (store.token != null) ...[
           Text('${store.user['name']}\n${store.user['phone'] ?? ''}'),
           const SizedBox(height: 16),
-          FilledButton(onPressed: store.logout, child: const Text('Logout')),
+          FilledButton(onPressed: () => go(context, const EditProfile()), child: const Text('Profile edit karen')),
+          TextButton(onPressed: store.logout, child: const Text('Logout')),
         ] else if (apiUrl.isEmpty)
           const Text('Demo mode: orders sirf is phone mein save hote hain. Server connect karne ke liye API_URL ke sath build karen.')
         else ...[
@@ -256,6 +291,7 @@ class _Account extends State<Account> {
               if (context.mounted) toast(context, '$e'.replaceFirst('Exception: ', ''));
             }
           }),
+          TextButton(onPressed: () => go(context, const Forgot()), child: const Text('Password bhool gaye?')),
           TextButton(onPressed: () => setState(() => isNew = !isNew), child: Text(isNew ? 'Pehle se account hai? Login' : 'Naya account banayen')),
         ],
       ]));

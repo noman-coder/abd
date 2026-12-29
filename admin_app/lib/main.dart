@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'push.dart';
 
 const apiUrl = String.fromEnvironment('API_URL');
 const orange = Color(0xFFFF6A13), ink = Color(0xFF2B1A10), peach = Color(0xFFFFF1E7);
@@ -21,16 +25,27 @@ Future<J> call(String path, {String method = 'GET', J? body}) async {
 
 void toast(BuildContext c, Object m) => ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text('$m'.replaceFirst('Exception: ', ''))));
 
-void main() => runApp(MaterialApp(
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  token = (await SharedPreferences.getInstance()).getString('token');
+  await setupPush();
+  runApp(MaterialApp(
       title: 'KC Admin',
+      scaffoldMessengerKey: messenger,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: orange, primary: orange, surface: Colors.white),
         scaffoldBackgroundColor: Colors.white,
         inputDecorationTheme: const InputDecorationTheme(filled: true, fillColor: peach, border: UnderlineInputBorder()),
       ),
-      home: const Login(),
+    builder: (context, child) => ColoredBox(
+          color: peach,
+          child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 640),
+              child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: child!))),
+        ),
+      home: token == null ? const Login() : const Panel(),
     ));
+}
 
 class Login extends StatefulWidget {
   const Login({super.key});
@@ -48,6 +63,7 @@ class _Login extends State<Login> {
       final d = await call('/api/app/login', method: 'POST', body: {'identifier': id.text.trim(), 'password': pass.text});
       if (d['user']?['role'] != 'admin') throw Exception('Ye account admin nahi hai.');
       token = d['token'];
+      await (await SharedPreferences.getInstance()).setString('token', token!);
       if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Panel()));
     } catch (e) {
       if (mounted) toast(context, e);
@@ -78,19 +94,37 @@ class Panel extends StatefulWidget {
 
 class _Panel extends State<Panel> {
   int tab = 0;
-  String filter = 'pending';
+  String filter = 'pending', query = '';
+  Timer? timer;
   List<J> orders = [], users = [], services = [], vehicles = [];
 
   @override
   void initState() {
     super.initState();
     load();
+    pushTopic('admins');
+    timer = Timer.periodic(const Duration(seconds: 30), (_) => load());
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> logout() async {
+    timer?.cancel();
+    token = null;
+    await pushTopic(null);
+    await (await SharedPreferences.getInstance()).remove('token');
+    if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Login()));
   }
 
   Future<void> load() async {
     try {
       final r = await Future.wait([call('/api/app/admin/orders'), call('/api/app/admin/users'), call('/api/catalog')]);
       List<J> list(dynamic l) => List<J>.from(l ?? []);
+      if (!mounted) return;
       setState(() {
         orders = list(r[0]['orders']);
         users = list(r[1]['users']);
@@ -98,7 +132,9 @@ class _Panel extends State<Panel> {
         vehicles = list(r[2]['vehicles']);
       });
     } catch (e) {
-      if (mounted) toast(context, e);
+      if (!mounted) return;
+      toast(context, e);
+      if ('$e'.contains('Dobara login') || '$e'.contains('Ijazat')) await logout();
     }
   }
 
@@ -131,6 +167,7 @@ class _Panel extends State<Panel> {
           return SafeArea(child: SingleChildScrollView(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('${o['id']}  Rs ${o['pricing']?['total']}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
             SelectableText('${o['customerName']}\n${o['customerPhone']}\n${o['deliveryAddress']}'),
+            FilledButton.icon(icon: const Icon(Icons.call), label: const Text('Customer ko call'), onPressed: () => launchUrl(Uri.parse('tel:${o['customerPhone']}'))),
             const SizedBox(height: 16),
             Wrap(spacing: 8, children: [
               for (final s in steps) ChoiceChip(label: Text(label(s)), selected: o['status'] == s, onSelected: (_) => update(s)),
@@ -181,11 +218,14 @@ class _Panel extends State<Panel> {
           decoration: const BoxDecoration(color: orange, borderRadius: BorderRadius.only(topRight: Radius.circular(48), bottomLeft: Radius.circular(48))),
           child: Row(children: [stat('Orders', orders.length), stat('Pending', orders.where((o) => o['status'] == 'pending').length), stat('Total Rs', revenue)]),
         ),
+        Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: TextFormField(initialValue: query,
+            decoration: const InputDecoration(hintText: 'Naam, phone ya order ID', prefixIcon: Icon(Icons.search)),
+            onChanged: (x) => setState(() => query = x.toLowerCase()))),
         SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
           for (final s in steps) Padding(padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(label: Text(label(s)), selected: filter == s, onSelected: (_) => setState(() => filter = s))),
         ])),
-        for (final o in orders.where((o) => o['status'] == filter))
+        for (final o in orders.where((o) => o['status'] == filter && '${o['customerName']} ${o['customerPhone']} ${o['id']}'.toLowerCase().contains(query)))
           ListTile(title: Text('${o['customerName']}'), subtitle: Text('${o['id']}  ${label(o['category'])}'),
               trailing: Text('Rs ${o['pricing']?['total']}'), onTap: () => openOrder(o)),
       ],
@@ -200,13 +240,17 @@ class _Panel extends State<Panel> {
       ],
       [
         for (final s in services)
-          ListTile(title: Text('${s['name']}'), trailing: Text('Rs ${s['basePrice']}'), onTap: () => editPrice(s, 'basePrice', 'services')),
+          SwitchListTile(title: Text('${s['name']}'), subtitle: Text('Rs ${s['basePrice']}  '), value: s['isPublished'] != false,
+              onChanged: (on) => send('/api/app/admin/catalog', 'PATCH', {'type': 'services', 'id': s['id'], 'isPublished': on}),
+              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editPrice(s, 'basePrice', 'services'))),
         for (final v in vehicles)
-          ListTile(title: Text('${v['name']}'), trailing: Text('Rs ${v['baseFare']}'), onTap: () => editPrice(v, 'baseFare', 'vehicles')),
+          SwitchListTile(title: Text('${v['name']}'), subtitle: Text('Rs ${v['baseFare']}  '), value: v['isPublished'] != false,
+              onChanged: (on) => send('/api/app/admin/catalog', 'PATCH', {'type': 'vehicles', 'id': v['id'], 'isPublished': on}),
+              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editPrice(v, 'baseFare', 'vehicles'))),
       ],
     ][tab];
     return Scaffold(
-      appBar: AppBar(title: Text(['Orders', 'Users', 'Prices'][tab]), actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: Text(['Orders', 'Users', 'Prices'][tab]), actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh)), IconButton(onPressed: logout, icon: const Icon(Icons.logout))]),
       body: RefreshIndicator(onRefresh: load, child: ListView(physics: const AlwaysScrollableScrollPhysics(), children: body)),
       bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i), destinations: const [
         NavigationDestination(icon: Icon(Icons.receipt_long), label: 'Orders'),

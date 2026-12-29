@@ -10,8 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {dir: customer_app, name: khanewal_app}
-          - {dir: admin_app, name: khanewal_admin}
+          - {dir: customer_app, name: khanewal_services_customer, org: online.kwlconnect, label: Khanewal Services, app_id: APP_FIREBASE_APP_ID_CUSTOMER}
+          - {dir: admin_app, name: khanewal_services_admin, org: online.kwlconnect, label: Khanewal Admin, app_id: APP_FIREBASE_APP_ID_ADMIN}
     defaults:
       run: {working-directory: '${{ matrix.dir }}'}
     steps:
@@ -20,11 +20,12 @@ jobs:
         with: {distribution: temurin, java-version: 17}
       - uses: subosito/flutter-action@v2
         with: {channel: stable}
-      - run: flutter create --platforms=android --project-name ${{ matrix.name }} .
+      - run: flutter create --platforms=android --org ${{ matrix.org }} --project-name ${{ matrix.name }} .
       - run: rm -rf test
-      - run: sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+      - run: sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+      - run: sed -i 's|android:label="[^"]*"|android:label="${{ matrix.label }}"|' android/app/src/main/AndroidManifest.xml
       - run: flutter pub get
-      - run: flutter build apk --release --dart-define=API_URL=${{ vars.API_URL }}
+      - run: flutter build apk --release --dart-define=API_URL=${{ secrets.API_URL }} --dart-define=FIREBASE_API_KEY=${{ secrets.APP_FIREBASE_API_KEY }} --dart-define=FIREBASE_PROJECT_ID=${{ secrets.APP_FIREBASE_PROJECT_ID }} --dart-define=FIREBASE_SENDER_ID=${{ secrets.APP_FIREBASE_SENDER_ID }} --dart-define=FIREBASE_APP_ID=${{ secrets[matrix.app_id] }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}-apk

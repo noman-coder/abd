@@ -4,6 +4,33 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { issueSessionToken, getRequestActor, SessionActor } from './session.js';
 
+// FCM HTTP v1 with topics (no device tokens to store). Off when the secret is missing.
+let access = { token: '', until: 0 };
+async function push(topic: string, title: string, body: string) {
+  try {
+    const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+    if (!raw) return;
+    const sa = JSON.parse(raw);
+    if (Date.now() > access.until) {
+      const enc = (o: any) => Buffer.from(JSON.stringify(o)).toString('base64url');
+      const iat = Math.floor(Date.now() / 1000);
+      const data = `${enc({ alg: 'RS256', typ: 'JWT' })}.${enc({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: 'https://oauth2.googleapis.com/token', iat, exp: iat + 3600 })}`;
+      const jwt = `${data}.${crypto.sign('RSA-SHA256', Buffer.from(data), sa.private_key).toString('base64url')}`;
+      const r: any = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }) })).json();
+      if (!r.access_token) throw new Error('FCM login failed');
+      access = { token: r.access_token, until: Date.now() + 50 * 60000 };
+    }
+    const res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${access.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: { topic, notification: { title, body }, android: { priority: 'HIGH' } } }),
+    });
+    if (!res.ok) console.warn('[Push]', res.status);
+  } catch (e: any) {
+    console.warn('[Push]', e.message);
+  }
+}
+
 export function registerAppApi(app: Express, port: number | string) {
   const call = async (path: string, method = 'GET', body?: any, auth?: string): Promise<any> => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -39,6 +66,21 @@ export function registerAppApi(app: Express, port: number | string) {
         res.status(e.code || 500).json({ success: false, error: e.code ? e.message : 'Server error' });
       }
     };
+
+  // Notify the customer on status / extra-work changes, whether they come from website or app
+  app.use((req, res, next) => {
+    const m = req.path.match(/^\/api\/orders\/([^/]+)\/(status|extra-work)$/);
+    if (m && ['PATCH', 'POST'].includes(req.method)) {
+      res.on('finish', () => {
+        if (res.statusCode >= 300) return;
+        void allOrders().then(list => {
+          const o = list.find(x => x.id === decodeURIComponent(m[1]));
+          if (o) return push(`user-${o.customerId}`, `Order #${o.id}`, m[2] === 'status' ? `Status: ${String(o.status).replace(/_/g, ' ')}` : 'Extra kaam ki manzoori chahiye');
+        }).catch(e => console.warn('[Push]', e.message));
+      });
+    }
+    next();
+  });
 
   app.post('/api/app/login', route(null, async req => {
     const d = await call('/api/auth/login', 'POST', req.body);
@@ -96,10 +138,67 @@ export function registerAppApi(app: Express, port: number | string) {
       pricing: { baseFee: base, serviceOrDeliveryFee: fee, itemOrDistanceBudget: amount, helperFee: helper, platformFee: platform, total: base + fee + amount + helper + platform },
     };
     await call('/api/orders', 'POST', order);
+    void push('admins', 'Naya order', `#${order.id}  Rs ${order.pricing.total}`);
     const mail = { orderId: order.id, orderData: mailData(order) };
     void email({ ...mail, recipientRole: 'admin', title: `[Khanewal Connect] Naya order #${order.id}` });
     void email({ ...mail, recipientRole: 'customer', recipientEmail: me.email, recipientName: me.name, title: `Aap ka order mil gaya #${order.id}` });
     return { order };
+  }));
+
+  const codes = new Map<string, { code: string; until: number; tries: number }>();
+  const byEmail = async (mail: any) => (await allUsers()).find(u => u.role === 'customer' && String(u.email).toLowerCase() === String(mail || '').trim().toLowerCase());
+  const mine = async (req: Request, me: any) => {
+    const o = (await allOrders()).find(x => x.id === req.params.id && x.customerId === me.id);
+    if (!o) throw fail(404, 'Order nahi mila.');
+    return o;
+  };
+
+  app.post('/api/app/forgot', route(null, async req => {
+    const u = await byEmail(req.body.email);
+    const old = u && codes.get(u.id);
+    if (u && !(old && old.until - Date.now() > 9 * 60000)) { // one mail per minute
+      const code = String(crypto.randomInt(100000, 1000000));
+      codes.set(u.id, { code, until: Date.now() + 10 * 60000, tries: 0 });
+      await email({ recipientRole: 'customer', recipientEmail: u.email, recipientName: u.name, title: 'Password reset code', message: `Aap ka code: ${code} (10 minute tak)` });
+    }
+    return {}; // same answer whether the account exists or not
+  }));
+
+  app.post('/api/app/reset', route(null, async req => {
+    const u = await byEmail(req.body.email);
+    const c = u && codes.get(u.id);
+    const password = String(req.body.password || '');
+    if (password.length < 6) throw fail(400, 'Password kam az kam 6 harf ka ho.');
+    if (!c || c.until < Date.now() || c.tries++ >= 5 || c.code !== String(req.body.code).trim()) throw fail(400, 'Code ghalat ya purana hai.');
+    await call('/api/users', 'POST', { ...u, password });
+    codes.delete(u.id);
+    return {};
+  }));
+
+  app.post('/api/app/me/profile', route('customer', async (req, me) => {
+    const name = String(req.body.name || '').trim(), phone = String(req.body.phone || '').replace(/[\s-]/g, '');
+    if (!name || phone.length < 10) throw fail(400, 'Naam aur sahi phone den.');
+    if ((await allUsers()).some(u => u.id !== me.id && String(u.phone || '').replace(/[\s-]/g, '') === phone)) throw fail(409, 'Ye phone kisi aur account par hai.');
+    const user = { ...me, name, phone, address: String(req.body.address || '') };
+    await call('/api/users', 'POST', user);
+    return { user: safe(user) };
+  }));
+
+  app.post('/api/app/me/orders/:id/cancel', route('customer', async (req, me) => {
+    const o = await mine(req, me);
+    if (o.status !== 'pending' || o.assignedProviderId) throw fail(409, 'Ab ye order cancel nahi ho sakta.');
+    await call(`/api/orders/${encodeURIComponent(o.id)}/status`, 'PATCH', { status: 'cancelled', stepIndex: 0 }, String(req.headers.authorization));
+    void push('admins', 'Order cancel', `#${o.id}`);
+    void email({ recipientRole: 'admin', orderId: o.id, title: `Order #${o.id} customer ne cancel kiya`, message: `${me.name} ${me.phone}` });
+    return {};
+  }));
+
+  app.post('/api/app/me/orders/:id/review', route('customer', async (req, me) => {
+    const o = await mine(req, me);
+    const rating = Math.round(Number(req.body.rating));
+    if (o.status !== 'completed' || o.review || !(rating >= 1 && rating <= 5)) throw fail(400, 'Review nahi ho sakta.');
+    await call('/api/orders', 'POST', { ...o, review: { rating, comment: String(req.body.comment || '').slice(0, 300), reviewedAt: new Date().toISOString() } });
+    return {};
   }));
 
   app.get('/api/app/admin/orders', route('admin', async () => ({ orders: await allOrders() })));
@@ -122,12 +221,13 @@ export function registerAppApi(app: Express, port: number | string) {
   }));
 
   app.patch('/api/app/admin/catalog', route('admin', async req => {
-    const { type, id, price } = req.body;
+    const { type, id, price, isPublished } = req.body;
     const key = type === 'vehicles' ? 'baseFare' : 'basePrice';
     const item = (await call('/api/catalog'))[type === 'vehicles' ? 'vehicles' : 'services']?.find((x: any) => x.id === id);
-    if (!item || !(Number(price) >= 0)) throw fail(400, 'Price sahi nahi.');
+    const change = typeof isPublished === 'boolean' ? { isPublished } : { [key]: Number(price) };
+    if (!item || (typeof isPublished !== 'boolean' && !(Number(price) >= 0))) throw fail(400, 'Price sahi nahi.');
     const t = type === 'vehicles' ? 'vehicles' : 'services';
-    const d = await call('/api/catalog', 'POST', { [t]: [{ ...item, [key]: Number(price), updatedAt: Date.now() }], partial: true, base: { [t]: { [id]: item.updatedAt || 0 } } });
+    const d = await call('/api/catalog', 'POST', { [t]: [{ ...item, ...change, updatedAt: Date.now() }], partial: true, base: { [t]: { [id]: item.updatedAt || 0 } } });
     return { conflicts: d.conflicts };
   }));
 }

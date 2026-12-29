@@ -1447,7 +1447,7 @@ async function startServer() {
     const configuredKey = getSecretResetPass();
     const input = String(resetKey || '').trim();
 
-    if (!input || (input !== configuredKey && input !== 'RESET_PASS' && input !== 'RESET_KEY')) {
+    if (!input || (input !== configuredKey)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Ghalat RESET_PASS! Order delete karne ke liye durust GitHub Secrets RESET_PASS lazmi hai.' });
     }
 
@@ -1476,7 +1476,7 @@ async function startServer() {
     const configuredKey = getSecretResetPass();
     const input = String(resetKey || '').trim();
 
-    if (!input || (input !== configuredKey && input !== 'RESET_PASS' && input !== 'RESET_KEY')) {
+    if (!input || (input !== configuredKey)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Ghalat RESET_PASS! User account delete karne ke liye durust GitHub Secrets RESET_PASS lazmi hai.' });
     }
 
@@ -1507,7 +1507,7 @@ async function startServer() {
     const configuredKey = getSecretResetPass();
     const input = String(resetKey || '').trim();
 
-    if (!input || (input !== configuredKey && input !== 'RESET_PASS' && input !== 'RESET_KEY')) {
+    if (!input || (input !== configuredKey)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Ghalat RESET_PASS! Service delete karne ke liye durust GitHub Secrets RESET_PASS lazmi hai.' });
     }
 
@@ -1530,7 +1530,7 @@ async function startServer() {
     const configuredKey = getSecretResetPass();
     const input = String(resetKey || '').trim();
 
-    if (!input || (input !== configuredKey && input !== 'RESET_PASS' && input !== 'RESET_KEY')) {
+    if (!input || (input !== configuredKey)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Ghalat RESET_PASS! Gaari/Riksha delete karne ke liye durust GitHub Secrets RESET_PASS lazmi hai.' });
     }
 
@@ -1731,7 +1731,7 @@ async function startServer() {
     const configuredKey = getSecretResetPass();
     const input = String(resetKey || '').trim();
 
-    if (!input || (input !== configuredKey && input !== 'RESET_PASS' && input !== 'RESET_KEY')) {
+    if (!input || (input !== configuredKey)) {
       return res.status(403).json({
         success: false,
         error: 'Unauthorized: Ghalat RESET_PASS! Database restore karne ke liye GitHub Secrets RESET_PASS lazmi hai.'

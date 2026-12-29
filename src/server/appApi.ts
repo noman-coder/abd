@@ -67,6 +67,21 @@ export function registerAppApi(app: Express, port: number | string) {
       }
     };
 
+  // New order (website or app) -> notify admins. Old orders re-sent by a sync are ignored.
+  const notified = new Set<string>();
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/orders') {
+      res.on('finish', () => {
+        const o = req.body;
+        if (res.statusCode >= 300 || !o?.id || notified.has(o.id)) return;
+        if (o.status !== 'pending' || !(Math.abs(Date.now() - Date.parse(o.createdAt)) < 10 * 60000)) return;
+        notified.add(o.id);
+        void push('admins', 'Naya order', `#${o.id}  Rs ${o.pricing?.total}`);
+      });
+    }
+    next();
+  });
+
   // Notify the customer on status / extra-work changes, whether they come from website or app
   app.use((req, res, next) => {
     const m = req.path.match(/^\/api\/orders\/([^/]+)\/(status|extra-work)$/);
@@ -138,7 +153,6 @@ export function registerAppApi(app: Express, port: number | string) {
       pricing: { baseFee: base, serviceOrDeliveryFee: fee, itemOrDistanceBudget: amount, helperFee: helper, platformFee: platform, total: base + fee + amount + helper + platform },
     };
     await call('/api/orders', 'POST', order);
-    void push('admins', 'Naya order', `#${order.id}  Rs ${order.pricing.total}`);
     const mail = { orderId: order.id, orderData: mailData(order) };
     void email({ ...mail, recipientRole: 'admin', title: `[Khanewal Connect] Naya order #${order.id}` });
     void email({ ...mail, recipientRole: 'customer', recipientEmail: me.email, recipientName: me.name, title: `Aap ka order mil gaya #${order.id}` });
@@ -219,6 +233,58 @@ export function registerAppApi(app: Express, port: number | string) {
     await call('/api/users', 'POST', { ...u, status: req.body.status === 'active' ? 'active' : 'blocked' });
     return {};
   }));
+
+  const remove = async (path: string) => {
+    const r = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'DELETE',
+      headers: { 'x-reset-pass': (process.env.RESET_PASS || process.env.VITE_RESET_PASS || process.env.RESET_KEY || process.env.VITE_RESET_KEY || 'RESET_PASS').trim() } });
+    if (!r.ok) throw fail(r.status, 'Delete nahi hua.');
+    return {};
+  };
+  const paths: Record<string, string> = { orders: '/api/orders', users: '/api/users', services: '/api/catalog/services', vehicles: '/api/catalog/vehicles' };
+  app.delete('/api/app/admin/:kind/:id', route('admin', async req => {
+    const { kind, id } = req.params as Record<string, string>;
+    if (!paths[kind]) throw fail(404, 'Ghalat request.');
+    if (kind === 'users' && (await allUsers()).find(u => u.id === id)?.role === 'admin') throw fail(400, 'Admin delete nahi ho sakta.');
+    return remove(`${paths[kind]}/${encodeURIComponent(id)}`);
+  }));
+
+  app.post('/api/app/admin/order', route('admin', async req => {
+    const o = (await allOrders()).find(x => x.id === req.body.id);
+    const total = Number(req.body.total);
+    if (!o || !(total >= 0)) throw fail(400, 'Order ya total sahi nahi.');
+    const { customerName, customerPhone, deliveryAddress } = req.body;
+    await call('/api/orders', 'POST', { ...o, customerName, customerPhone, deliveryAddress, pricing: { ...o.pricing, total } });
+    return {};
+  }));
+
+  app.post('/api/app/admin/user', route('admin', async req => {
+    const b = req.body, all = await allUsers();
+    const old = all.find(u => u.id === b.id);
+    const name = String(b.name || '').trim(), email = String(b.email || '').trim().toLowerCase();
+    const phone = String(b.phone || '').replace(/[\s-]/g, ''), password = String(b.password || '');
+    if (old?.role === 'admin' || !['customer', 'provider'].includes(b.role)) throw fail(400, 'Role customer ya provider likhen.');
+    if (!name || !email.includes('@') || phone.length < 10 || (!old && password.length < 6)) throw fail(400, 'Naam, email, phone aur password (6+) sahi den.');
+    if (all.some(u => u.id !== old?.id && (String(u.email).toLowerCase() === email || String(u.phone || '').replace(/[\s-]/g, '') === phone))) throw fail(409, 'Email ya phone pehle se hai.');
+    await call('/api/users', 'POST', { status: 'active', avatar: '', walletBalance: 0, ...old, id: old?.id || `usr-${crypto.randomUUID().slice(0, 12)}`,
+      name, email, phone, role: b.role, password: password || old?.password });
+    return {};
+  }));
+
+  // Add or edit a service / vehicle. A new one copies the first item so the website gets every field.
+  app.post('/api/app/admin/item', route('admin', async req => {
+    const { type, id, name } = req.body, price = Number(req.body.price);
+    const t = type === 'vehicles' ? 'vehicles' : 'services';
+    const list: any[] = (await call('/api/catalog'))[t] || [];
+    const old = id ? list.find(x => x.id === id) : list[0];
+    if (!old || !String(name || '').trim() || !(price >= 0)) throw fail(400, 'Naam aur price sahi den.');
+    const item = { ...old, id: id || `${t}-${crypto.randomUUID().slice(0, 8)}`, name: String(name).trim(),
+      [t === 'vehicles' ? 'baseFare' : 'basePrice']: price, updatedAt: Date.now() };
+    const d = await call('/api/catalog', 'POST', { [t]: [item], partial: true, base: { [t]: { [item.id]: id ? old.updatedAt || 0 : 0 } } });
+    return { conflicts: d.conflicts };
+  }));
+
+  app.get('/api/app/admin/settings', route('admin', async () => ({ settings: (await call('/api/settings')).settings })));
+  app.post('/api/app/admin/settings', route('admin', async req => { await call('/api/settings', 'POST', req.body); return {}; }));
 
   app.patch('/api/app/admin/catalog', route('admin', async req => {
     const { type, id, price, isPublished } = req.body;

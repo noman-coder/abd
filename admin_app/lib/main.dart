@@ -175,6 +175,7 @@ class _Panel extends State<Panel> {
             Text('${o['id']}  Rs ${o['pricing']?['total']}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
             SelectableText('${o['customerName']}\n${o['customerPhone']}\n${o['deliveryAddress']}'),
             FilledButton.icon(icon: const Icon(Icons.call), label: const Text('Customer ko call'), onPressed: () => launchUrl(Uri.parse('tel:${o['customerPhone']}'))),
+            OutlinedButton.icon(icon: const Icon(Icons.edit), label: const Text('Edit / Delete'), onPressed: () { Navigator.pop(sheet); editOrder(o); }),
             const SizedBox(height: 16),
             Wrap(spacing: 8, children: [
               for (final s in steps) ChoiceChip(label: Text(label(s)), selected: o['status'] == s, onSelected: (_) => update(s)),
@@ -192,21 +193,72 @@ class _Panel extends State<Panel> {
         },
       );
 
-  Future<void> editPrice(J item, String key, String type) async {
-    final c = TextEditingController(text: '${item[key]}');
-    final price = await showDialog<num>(
-      context: context,
-      builder: (d) => AlertDialog(
-        title: Text('${item['name']}'),
-        content: TextField(controller: c, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Nayi price (Rs)')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(d, num.tryParse(c.text.trim())), child: const Text('Save')),
-        ],
-      ),
-    );
-    if (price == null || price < 0) return;
-    await send('/api/app/admin/catalog', 'PATCH', {'type': type, 'id': item['id'], 'price': price});
+  // One form for every add / edit. Returns null on cancel, {'_delete': true} on delete.
+  Future<J?> form(String title, Map<String, dynamic> fields, {bool canDelete = false}) async {
+    final c = {for (final e in fields.entries) e.key: TextEditingController(text: '${e.value ?? ''}')};
+    final r = await showDialog<J>(context: context, builder: (d) => AlertDialog(
+      title: Text(title),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final e in c.entries) Padding(padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(controller: e.value, decoration: InputDecoration(labelText: e.key))),
+      ])),
+      actions: [
+        if (canDelete) TextButton(onPressed: () => Navigator.pop(d, <String, dynamic>{'_delete': true}), child: const Text('Delete', style: TextStyle(color: Colors.red))),
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(d, <String, dynamic>{for (final e in c.entries) e.key: e.value.text.trim()}), child: const Text('Save')),
+      ],
+    ));
+    return r;
+  }
+
+  Future<void> delete(String kind, J x) async {
+    final yes = await showDialog<bool>(context: context, builder: (d) => AlertDialog(
+      title: const Text('Pakka delete karna hai?'),
+      content: Text('${x['name'] ?? x['id']} wapas nahi aayega.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Nahi')),
+        FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Delete')),
+      ],
+    ));
+    if (yes == true) await send('/api/app/admin/$kind/${x['id']}', 'DELETE', {});
+  }
+
+  Future<void> editOrder(J o) async {
+    final r = await form('Order edit', {'Naam': o['customerName'], 'Phone': o['customerPhone'], 'Address': o['deliveryAddress'], 'Total Rs': o['pricing']?['total']}, canDelete: true);
+    if (r == null) return;
+    if (r['_delete'] == true) return delete('orders', o);
+    await send('/api/app/admin/order', 'POST', {'id': o['id'], 'customerName': r['Naam'], 'customerPhone': r['Phone'], 'deliveryAddress': r['Address'], 'total': r['Total Rs']});
+  }
+
+  Future<void> editUser([J u = const {}]) async {
+    final r = await form(u.isEmpty ? 'Naya user' : 'User edit', {'Naam': u['name'], 'Email': u['email'], 'Phone': u['phone'],
+      'Role (customer / provider)': u['role'] ?? 'provider', 'Naya password': ''}, canDelete: u.isNotEmpty);
+    if (r == null) return;
+    if (r['_delete'] == true) return delete('users', u);
+    await send('/api/app/admin/user', 'POST', {'id': u['id'], 'name': r['Naam'], 'email': r['Email'], 'phone': r['Phone'],
+      'role': r['Role (customer / provider)'], 'password': r['Naya password']});
+  }
+
+  Future<void> editItem(String type, [J x = const {}]) async {
+    final r = await form(x.isEmpty ? 'Naya add karen' : 'Edit', {'Naam': x['name'], 'Price Rs': x[type == 'vehicles' ? 'baseFare' : 'basePrice']}, canDelete: x.isNotEmpty);
+    if (r == null) return;
+    if (r['_delete'] == true) return delete(type, x);
+    await send('/api/app/admin/item', 'POST', {'type': type, 'id': x['id'], 'name': r['Naam'], 'price': r['Price Rs']});
+  }
+
+  Future<void> editSettings() async {
+    const names = {'deliveryBaseFee': 'Delivery base fee', 'deliveryPerKmFee': 'Delivery per km', 'deliveryUrgentFee': 'Urgent fee',
+      'technicianVisitingFee': 'Visit fee', 'technicianHourlyRate': 'Hourly rate', 'platformCommissionRate': 'Commission %',
+      'platformFixedFee': 'Platform fee', 'whatsappSupportPhone': 'WhatsApp number', 'whatsappDefaultMessage': 'WhatsApp message', 'supportHelpline': 'Helpline'};
+    try {
+      final s = J.from((await call('/api/app/admin/settings'))['settings']);
+      final r = await form('Settings', {for (final e in names.entries) e.value: s[e.key]});
+      if (r == null) return;
+      await send('/api/app/admin/settings', 'POST', {for (final e in names.entries)
+          e.key: s[e.key] is num ? num.tryParse(r[e.value]) ?? s[e.key] : r[e.value]});
+    } catch (e) {
+      if (mounted) toast(context, e);
+    }
   }
 
   Widget stat(String t, Object v) => Expanded(child: Column(children: [
@@ -242,6 +294,7 @@ class _Panel extends State<Panel> {
             title: Text('${u['name']}'),
             subtitle: Text('${u['role']}  ${u['phone'] ?? ''}\n${u['status'] == 'active' ? 'Active' : u['status']}'),
             value: u['status'] == 'active',
+            secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editUser(u)),
             onChanged: (on) => send('/api/app/admin/users/${u['id']}', 'PATCH', {'status': on ? 'active' : 'blocked'}),
           ),
       ],
@@ -249,15 +302,22 @@ class _Panel extends State<Panel> {
         for (final s in services)
           SwitchListTile(title: Text('${s['name']}'), subtitle: Text('Rs ${s['basePrice']}  '), value: s['isPublished'] != false,
               onChanged: (on) => send('/api/app/admin/catalog', 'PATCH', {'type': 'services', 'id': s['id'], 'isPublished': on}),
-              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editPrice(s, 'basePrice', 'services'))),
+              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editItem('services', s))),
         for (final v in vehicles)
           SwitchListTile(title: Text('${v['name']}'), subtitle: Text('Rs ${v['baseFare']}  '), value: v['isPublished'] != false,
               onChanged: (on) => send('/api/app/admin/catalog', 'PATCH', {'type': 'vehicles', 'id': v['id'], 'isPublished': on}),
-              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editPrice(v, 'baseFare', 'vehicles'))),
+              secondary: IconButton(icon: const Icon(Icons.edit), onPressed: () => editItem('vehicles', v))),
       ],
     ][tab];
     return Scaffold(
-      appBar: AppBar(title: Text(['Orders', 'Users', 'Prices'][tab]), actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh)), IconButton(onPressed: logout, icon: const Icon(Icons.logout))]),
+      floatingActionButton: tab == 0 ? null : FloatingActionButton(
+        child: const Icon(Icons.add),
+        onPressed: () => tab == 1 ? editUser() : showModalBottomSheet(context: context, builder: (s) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (final e in {'services': 'Nayi service', 'vehicles': 'Nayi gaari'}.entries)
+            ListTile(title: Text(e.value), onTap: () { Navigator.pop(s); editItem(e.key); }),
+        ]))),
+      ),
+      appBar: AppBar(title: Text(['Orders', 'Users', 'Prices'][tab]), actions: [IconButton(onPressed: editSettings, icon: const Icon(Icons.settings)), IconButton(onPressed: load, icon: const Icon(Icons.refresh)), IconButton(onPressed: logout, icon: const Icon(Icons.logout))]),
       body: RefreshIndicator(onRefresh: load, child: ListView(physics: const AlwaysScrollableScrollPhysics(), children: body)),
       bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i), destinations: const [
         NavigationDestination(icon: Icon(Icons.receipt_long), label: 'Orders'),

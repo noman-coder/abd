@@ -22,6 +22,7 @@ import {
   getLatestSnapshot
 } from './src/server/snapshotManager.js';
 import { issueSessionToken, getRequestActor } from './src/server/session.js';
+import { registerAppApi } from './src/server/appApi.js';
 import { registerExtraWorkRoutes } from './src/server/extraWork.js';
 
 dotenv.config();
@@ -107,6 +108,7 @@ async function startServer() {
   const PORT = process.env.PORT || 3000;
 
   app.use(express.json({ limit: '10mb' }));
+  registerAppApi(app, PORT);
 
   // Attempt MySQL database connection
   await initDbPool();

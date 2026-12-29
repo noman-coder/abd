@@ -1,0 +1,133 @@
+// Secure APIs for the Flutter apps. They reuse the existing routes internally,
+// so MySQL, memory cache and snapshots behave exactly as before.
+import crypto from 'crypto';
+import type { Express, Request, Response } from 'express';
+import { issueSessionToken, getRequestActor, SessionActor } from './session.js';
+
+export function registerAppApi(app: Express, port: number | string) {
+  const call = async (path: string, method = 'GET', body?: any, auth?: string): Promise<any> => {
+    const r = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const d: any = await r.json();
+    if (!r.ok) throw Object.assign(new Error(d.error || 'Server error'), { code: r.status });
+    return d;
+  };
+  const fail = (code: number, msg: string) => Object.assign(new Error(msg), { code });
+  const safe = ({ password, ...u }: any) => u;
+  const allUsers = async (): Promise<any[]> => (await call('/api/users')).users;
+  const allOrders = async (): Promise<any[]> => (await call('/api/orders')).orders;
+  const email = (p: any) => call('/api/notifications/dispatch-email', 'POST', p)
+    .catch(e => console.warn('[App API email]', e.message));
+  const mailData = (o: any) => ({ ...o, serviceName: o.serviceDetails?.serviceName || o.transportDetails?.vehicleName || o.deliveryDetails?.itemName });
+
+  // role === null: public route. Otherwise a valid token of an ACTIVE user with that role is required.
+  const route = (role: string | null, fn: (req: Request, me: any) => Promise<any>) =>
+    async (req: Request, res: Response) => {
+      try {
+        let me: any = null;
+        if (role) {
+          const actor: SessionActor | null = getRequestActor(req);
+          if (!actor) throw fail(401, 'Dobara login karen.');
+          me = (await allUsers()).find(u => u.id === actor.id);
+          if (!me || me.role !== role || me.status !== 'active') throw fail(403, 'Ijazat nahi hai.');
+        }
+        res.json({ success: true, ...(await fn(req, me)) });
+      } catch (e: any) {
+        res.status(e.code || 500).json({ success: false, error: e.code ? e.message : 'Server error' });
+      }
+    };
+
+  app.post('/api/app/login', route(null, async req => {
+    const d = await call('/api/auth/login', 'POST', req.body);
+    if (d.user.status && d.user.status !== 'active') throw fail(403, 'Account block hai.');
+    return { token: d.token, user: safe(d.user) };
+  }));
+
+  app.post('/api/app/register', route(null, async req => {
+    const name = String(req.body.name || '').trim();
+    const mail = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').replace(/[\s-]/g, '');
+    const password = String(req.body.password || '');
+    if (!name || !mail.includes('@') || phone.length < 10 || password.length < 6)
+      throw fail(400, 'Naam, sahi email, phone aur kam az kam 6 harf ka password den.');
+    const clash = (await allUsers()).some(u => String(u.email).toLowerCase() === mail || String(u.phone || '').replace(/[\s-]/g, '') === phone);
+    if (clash) throw fail(409, 'Is email ya phone se account pehle se hai.');
+    const user = { id: `usr-${crypto.randomUUID().slice(0, 12)}`, name, email: mail, phone, password, role: 'customer', status: 'active', avatar: '', walletBalance: 0 };
+    await call('/api/users', 'POST', user);
+    return { token: issueSessionToken(user), user: safe(user) };
+  }));
+
+  app.get('/api/app/me/orders', route('customer', async (_req, me) =>
+    ({ orders: (await allOrders()).filter(o => o.customerId === me.id) })));
+
+  app.post('/api/app/me/orders', route('customer', async (req, me) => {
+    const b = req.body;
+    const num = (v: any, d = 0) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v ?? d) : d);
+    const catalog = await call('/api/catalog');
+    // Price is calculated here, never trusted from the phone
+    let base = 0, fee = 0, amount = 0, helper = 0, platform = 0;
+    if (b.category === 'custom_delivery' && b.deliveryDetails) {
+      base = b.deliveryDetails.isUrgent ? 350 : 220; fee = 150; platform = 50;
+      amount = num(b.deliveryDetails.estimatedBudget);
+    } else if (b.category === 'home_services') {
+      const s = catalog.services?.find((x: any) => x.id === b.serviceDetails?.serviceId && x.isPublished !== false);
+      if (!s) throw fail(400, 'Ye service server par mojood nahi.');
+      base = num(s.basePrice);
+      fee = num(s.equipmentFee ?? 350) + (b.serviceDetails.urgentDispatch ? num(s.urgentDispatchFee) : 0);
+    } else if (b.category === 'transport_cargo') {
+      const v = catalog.vehicles?.find((x: any) => x.id === b.transportDetails?.vehicleId && x.isPublished !== false);
+      if (!v) throw fail(400, 'Ye gaari server par mojood nahi.');
+      base = num(v.baseFare); platform = 150;
+      fee = num(b.transportDetails.estimatedDistanceKm) * num(v.perKmRate);
+      helper = b.transportDetails.needsHelper ? num(v.helperRate, 500) : 0;
+    } else throw fail(400, 'Order sahi nahi hai.');
+
+    const now = new Date().toISOString();
+    const order = {
+      id: `OS-${crypto.randomUUID().slice(0, 8).toUpperCase()}`, category: b.category,
+      deliveryDetails: b.deliveryDetails, serviceDetails: b.serviceDetails, transportDetails: b.transportDetails,
+      customerId: me.id, customerName: String(b.customerName || me.name), customerPhone: String(b.customerPhone || me.phone),
+      deliveryAddress: String(b.deliveryAddress || ''), status: 'pending', createdAt: now, updatedAt: now,
+      paymentMethod: 'cod', paymentStatus: 'pending', currentStepIndex: 0,
+      timeline: [{ status: 'pending', label: 'Order placed', timestamp: now }],
+      pricing: { baseFee: base, serviceOrDeliveryFee: fee, itemOrDistanceBudget: amount, helperFee: helper, platformFee: platform, total: base + fee + amount + helper + platform },
+    };
+    await call('/api/orders', 'POST', order);
+    const mail = { orderId: order.id, orderData: mailData(order) };
+    void email({ ...mail, recipientRole: 'admin', title: `[Khanewal Connect] Naya order #${order.id}` });
+    void email({ ...mail, recipientRole: 'customer', recipientEmail: me.email, recipientName: me.name, title: `Aap ka order mil gaya #${order.id}` });
+    return { order };
+  }));
+
+  app.get('/api/app/admin/orders', route('admin', async () => ({ orders: await allOrders() })));
+  app.get('/api/app/admin/users', route('admin', async () => ({ users: (await allUsers()).map(safe) })));
+
+  app.patch('/api/app/admin/orders/:id/status', route('admin', async req => {
+    await call(`/api/orders/${encodeURIComponent(req.params.id)}/status`, 'PATCH', req.body, String(req.headers.authorization));
+    const o = (await allOrders()).find(x => x.id === req.params.id);
+    const c = o && (await allUsers()).find(u => u.id === o.customerId);
+    if (c?.email) void email({ recipientRole: 'customer', recipientEmail: c.email, recipientName: c.name, orderId: o.id, orderData: mailData(o), title: `Order #${o.id}: ${String(o.status).replace(/_/g, ' ')}` });
+    return {};
+  }));
+
+  app.patch('/api/app/admin/users/:id', route('admin', async req => {
+    const u = (await allUsers()).find(x => x.id === req.params.id);
+    if (!u || u.role === 'admin') throw fail(404, 'User nahi mila.');
+    // full record is sent back so the password is kept
+    await call('/api/users', 'POST', { ...u, status: req.body.status === 'active' ? 'active' : 'blocked' });
+    return {};
+  }));
+
+  app.patch('/api/app/admin/catalog', route('admin', async req => {
+    const { type, id, price } = req.body;
+    const key = type === 'vehicles' ? 'baseFare' : 'basePrice';
+    const item = (await call('/api/catalog'))[type === 'vehicles' ? 'vehicles' : 'services']?.find((x: any) => x.id === id);
+    if (!item || !(Number(price) >= 0)) throw fail(400, 'Price sahi nahi.');
+    const t = type === 'vehicles' ? 'vehicles' : 'services';
+    const d = await call('/api/catalog', 'POST', { [t]: [{ ...item, [key]: Number(price), updatedAt: Date.now() }], partial: true, base: { [t]: { [id]: item.updatedAt || 0 } } });
+    return { conflicts: d.conflicts };
+  }));
+}

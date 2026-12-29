@@ -1,0 +1,31 @@
+name: Build APKs
+on:
+  workflow_dispatch:
+  push:
+    paths: ['customer_app/**', 'admin_app/**', '.github/workflows/build-apks.yml']
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {dir: customer_app, name: khanewal_app}
+          - {dir: admin_app, name: khanewal_admin}
+    defaults:
+      run: {working-directory: '${{ matrix.dir }}'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable}
+      - run: flutter create --platforms=android --project-name ${{ matrix.name }} .
+      - run: rm -rf test
+      - run: sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+      - run: flutter pub get
+      - run: flutter build apk --release --dart-define=API_URL=${{ vars.API_URL }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-apk
+          path: ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk

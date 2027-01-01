@@ -222,7 +222,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDownloadSnapshot = () => {
-    window.location.href = Store.downloadDatabaseSnapshotUrl();
+    Store.downloadDatabaseSnapshot().catch(e => alert(e.message));
   };
 
   const handleRestoreSnapshot = async () => {

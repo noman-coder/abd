@@ -2,6 +2,7 @@
 // so MySQL, memory cache and snapshots behave exactly as before.
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
+import { INTERNAL_KEY } from './security.js';
 import { issueSessionToken, getRequestActor, SessionActor } from './session.js';
 
 // FCM HTTP v1 with topics (no device tokens to store). Off when the secret is missing.
@@ -35,7 +36,7 @@ export function registerAppApi(app: Express, port: number | string) {
   const call = async (path: string, method = 'GET', body?: any, auth?: string): Promise<any> => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },
+      headers: { 'Content-Type': 'application/json', 'x-internal-key': INTERNAL_KEY, ...(auth ? { Authorization: auth } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     const d: any = await r.json();

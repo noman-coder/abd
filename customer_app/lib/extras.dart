@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'data.dart';
+import 'live.dart';
 import 'main.dart';
 
 Future<String?> locationLink(BuildContext context) async {
@@ -71,6 +72,10 @@ void showDetails(BuildContext page, J o) {
                   TextButton(child: Text(c.$2), onPressed: () => run('/api/orders/${o['id']}/extra-work/${q['id']}/respond', {'decision': c.$1}, 'Jawab bhej diya')),
               ]),
           ]))),
+        if (online && o['assignedProviderId'] != null && liveStatuses.contains(o['status']))
+          FilledButton.icon(icon: const Icon(Icons.map), label: const Text('Rider ki live location'),
+              onPressed: () { Navigator.pop(sheet); go(page, LiveMap(orderId: '${o['id']}')); }),
+        const SizedBox(height: 8),
         if (o['assignedProviderPhone'] != null)
           FilledButton.icon(icon: const Icon(Icons.call), label: Text('${o['assignedProviderName']} ko call karen'),
               onPressed: () => launchUrl(Uri.parse('tel:${o['assignedProviderPhone']}'))),

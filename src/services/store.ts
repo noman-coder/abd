@@ -61,9 +61,8 @@ export const DEFAULT_ADMIN_USERNAME = (typeof import.meta !== 'undefined' && imp
   ? String(import.meta.env.VITE_ADMIN_USERNAME) 
   : 'admin@omniserve.com';
 
-export const DEFAULT_ADMIN_PASSWORD = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_ADMIN_PASSWORD) 
-  ? String(import.meta.env.VITE_ADMIN_PASSWORD) 
-  : 'Admin@12345';
+// The admin password is checked only on the server. It must never be part of the website code.
+export const DEFAULT_ADMIN_PASSWORD = '';
 
 export const INITIAL_USERS: User[] = [
   {
@@ -270,7 +269,7 @@ const STORAGE_KEY_XW_SEEN = 'omniserve_extra_work_seen_v1';
 const getAuthToken = (): string | null => {
   try { return localStorage.getItem(STORAGE_KEY_AUTH_TOKEN); } catch { return null; }
 };
-const authHeaders = (): Record<string, string> => {
+export const authHeaders = (): Record<string, string> => {
   const t = getAuthToken();
   return t ? { Authorization: `Bearer ${t}` } : {};
 };
@@ -304,7 +303,7 @@ export const Store = {
     try {
       await fetch('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify(user)
       });
     } catch (err) {
@@ -317,7 +316,7 @@ export const Store = {
     try {
       await fetch('/api/users/sync-all', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ users })
       });
     } catch (err) {
@@ -425,7 +424,15 @@ export const Store = {
     }
   },
 
-  downloadDatabaseSnapshotUrl: () => '/api/db/snapshot/download',
+  downloadDatabaseSnapshot: async () => {
+    const r = await fetch('/api/db/snapshot/download', { headers: authHeaders() });
+    if (!r.ok) throw new Error((await r.json()).error || 'Download nahi hua.');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = `khanewal_connect_snapshot_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  },
 
   // Pure MySQL Zero-Loss Persistent Sync (GitHub Secrets Configured MySQL)
   initCloudSync: async () => {
@@ -726,7 +733,18 @@ export const Store = {
 
     // Zero-Loss Cloud Firestore & MySQL Persistence
     CloudSyncService.saveUser(newUser);
-    Store.syncUserToBackend(newUser);
+    Store.syncUserToBackend(newUser).then(async () => {
+      if (getAuthToken()) return; // admin creating a customer keeps his own session
+      try {
+        const r = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: newUser.email, password: newUser.password })
+        });
+        const d = await r.json();
+        if (d.token) localStorage.setItem(STORAGE_KEY_AUTH_TOKEN, d.token);
+      } catch { /* user can log in later */ }
+    });
     CloudSyncService.uploadFullBackup({
       users,
       orders: Store.getOrders(),
@@ -968,7 +986,7 @@ export const Store = {
     }
 
     // If password provided, verify it
-    if (password && user.password && user.password !== password) {
+    if (password !== undefined && (!user.password || user.password !== password)) {
       return { success: false, error: 'Incorrect password. Please verify credentials.' };
     }
 

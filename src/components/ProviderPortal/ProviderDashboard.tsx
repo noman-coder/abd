@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User, Order, OrderStatus } from '../../types';
 import { Store } from '../../services/store';
 import { ExtraWorkProviderPanel } from './ExtraWorkProviderPanel';
+import { LiveLocationMap, isLiveStatus } from '../LiveLocationMap';
 import { 
   CheckCircle2, 
   Clock, 
@@ -601,6 +602,11 @@ export const ProviderDashboard: React.FC<ProviderDashboardProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Live location: rider and customer see each other */}
+              {isLiveStatus(activeTask.status) && (
+                <LiveLocationMap key={activeTask.id} orderId={activeTask.id} />
+              )}
 
               {/* Extra work quote (only the assigned provider sees this) */}
               {currentUser.role === 'provider' && activeTask.assignedProviderId === currentUser.id && (

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Order, OrderStatus } from '../../types';
 import { Store } from '../../services/store';
 import { ExtraWorkCustomerCard } from './ExtraWorkCustomerCard';
+import { LiveLocationMap, isLiveStatus } from '../LiveLocationMap';
 import { 
   X, 
   MapPin, 
@@ -210,7 +211,13 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({
             </div>
           </div>
 
+          {/* Real live map while a rider is on the job */}
+          {activeOrder.assignedProviderId && isLiveStatus(activeOrder.status) && (
+            <LiveLocationMap key={activeOrder.id} orderId={activeOrder.id} />
+          )}
+
           {/* Interactive Live Route View */}
+          {!(activeOrder.assignedProviderId && isLiveStatus(activeOrder.status)) && (
           <div className="relative rounded-2xl overflow-hidden border border-amber-500/30 bg-slate-950 text-white p-4 sm:p-5 min-h-[190px] sm:min-h-[220px] flex flex-col justify-between shadow-inner">
             <div className="absolute inset-0 opacity-25 pointer-events-none bg-[radial-gradient(#f59e0b_1px,transparent_1px)] [background-size:16px_16px]" />
 
@@ -280,6 +287,8 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({
               </span>
             </div>
           </div>
+
+          )}
 
           {/* Event Planning Banner if applicable */}
           {activeOrder.category === 'event_planning' && activeOrder.eventDetails && (

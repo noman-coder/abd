@@ -22,6 +22,8 @@ import {
   getLatestSnapshot
 } from './src/server/snapshotManager.js';
 import { issueSessionToken, getRequestActor } from './src/server/session.js';
+import { installSecurity } from './src/server/security.js';
+import { registerLiveLocationRoutes } from './src/server/liveLocation.js';
 import { registerAppApi } from './src/server/appApi.js';
 import { registerExtraWorkRoutes } from './src/server/extraWork.js';
 
@@ -108,6 +110,7 @@ async function startServer() {
   const PORT = process.env.PORT || 3000;
 
   app.use(express.json({ limit: '10mb' }));
+  installSecurity(app, () => memoryUsers);
   registerAppApi(app, PORT);
 
   // Attempt MySQL database connection
@@ -1119,7 +1122,11 @@ async function startServer() {
       return res.status(400).json({ success: false, error: 'Expected users array' });
     }
 
-    memoryUsers = users;
+    const incoming = new Map<string, any>(users.map((u: any) => [u.id, u]));
+    memoryUsers = [
+      ...memoryUsers.map(u => (incoming.has(u.id) ? { ...u, ...incoming.get(u.id) } : u)),
+      ...users.filter((u: any) => !memoryUsers.some(m => m.id === u.id))
+    ];
     saveDiskPersistentState({ users: memoryUsers });
 
     if (!isDbConnected()) {
@@ -1429,6 +1436,9 @@ async function startServer() {
     getUsers: () => memoryUsers
   });
 
+  // Live rider <-> customer location
+  registerLiveLocationRoutes(app, () => memoryOrders);
+
   // Verify GitHub Secrets RESET_PASS / RESET_KEY
   app.post('/api/admin/verify-reset-key', (req: Request, res: Response) => {
     const resetKey = req.body.resetKey || req.body.resetPass;
@@ -1603,7 +1613,7 @@ async function startServer() {
 
   app.post('/api/sync/all-state', async (req: Request, res: Response) => {
     const { users, orders, settings } = req.body;
-    if (Array.isArray(users)) memoryUsers = deduplicateUsersList(users);
+    if (Array.isArray(users)) memoryUsers = deduplicateUsersList([...memoryUsers, ...users]);
     if (Array.isArray(orders)) {
       // Only add orders the server does not know yet; never replace newer server copies
       orders.forEach((o: any) => {
@@ -1711,6 +1721,9 @@ async function startServer() {
 
   // 3. Download Snapshot as JSON file
   app.get('/api/db/snapshot/download', async (req: Request, res: Response) => {
+    if (getRequestActor(req)?.role !== 'admin') {
+      return res.status(403).json({ error: 'Sirf admin backup download kar sakta hai. Dobara login karen.' });
+    }
     try {
       const snap = await getLatestSnapshot();
       if (!snap) {
